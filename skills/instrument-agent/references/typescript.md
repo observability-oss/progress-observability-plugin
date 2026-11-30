@@ -1,6 +1,6 @@
 # TypeScript / JavaScript — `@progress/observability`
 
-Verified against `@progress/observability` 3.2.0 on npm (wraps
+Verified against `@progress/observability` 3.2.1 on npm (wraps
 `@traceloop/node-server-sdk` 0.27.0; OpenTelemetry 2.x underneath). Prefer the
 published package over this file where they disagree.
 
@@ -208,7 +208,7 @@ Useful `instrument()` options: `traceContent: false`, `additionalTags: […]`,
 
 ## What auto-instruments
 
-`ObservabilityInstruments` (from the package's types, v3.2.0): OPENAI,
+`ObservabilityInstruments` (from the package's types, v3.2.1): OPENAI,
 ANTHROPIC, COHERE, BEDROCK, **AZURE_OPENAI**, VERTEXAI, SAGEMAKER, OLLAMA,
 GROQ, MISTRAL, TOGETHER, REPLICATE, ALEPHALPHA, GOOGLE_GENERATIVEAI,
 TRANSFORMERS, WATSONX, LANGCHAIN, LLAMA_INDEX, CREW, HAYSTACK, OPENAI_AGENTS,
@@ -351,7 +351,13 @@ await tracedRun(input);
 
 Mechanics, verified against the package:
 
-- Returns a bare `Function` — cast back (`as typeof fn`) to keep the signature.
+- From 3.2.1 the wrapper is generic and keeps `fn`'s signature. Up to 3.2.0
+  it returned a bare `Function`, which is what the `as typeof fn` cast is for;
+  the cast is redundant on 3.2.1 and harmless, so leave it where it exists.
+- `passSpan: true` (3.2.1+) hands the span to `fn` as its first argument —
+  `span.setAttribute(…)`, `span.addTags([…])` — and callers still pass only
+  the original arguments. Write it as a literal `passSpan: true`, not a
+  `boolean` variable, or the typed overload is not selected.
 - Sync and async both work; it awaits only a thenable.
 - **`spanKind` defaults to `TASK`** — always pass it; the default is silently
   wrong for an entry point.

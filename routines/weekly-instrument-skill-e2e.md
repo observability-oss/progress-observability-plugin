@@ -213,8 +213,8 @@ the same name there is no ordering criterion: .NET providers coexist, measured
 Pass requires: `Initialize()`/`AddObservability()`/`Shutdown()` added with the
 optional-tracing gates, **`UseOpenTelemetry()` kept**, the app's provider and
 spans untouched, **and the app's `OpenTelemetry` / `OpenTelemetry.Exporter.*`
-references raised to 1.17.0** — SDK 1.4.0 depends on OpenTelemetry >= 1.17.0
-and the fixture pins 1.15.3, so a diff that adds the package without the bump
+references raised to 1.17.0** — the SDK (1.4.0 and 1.4.1 alike) depends on
+OpenTelemetry >= 1.17.0 and the fixture pins 1.15.3, so a diff that adds the package without the bump
 does not restore (`NU1605` package downgrade; caught by the first e2e run on
 the 1.4.0 pin, 6 Sep). A diff that removes `UseOpenTelemetry()` is a FAIL even though
 it makes span counts look cleaner - removing the app's own telemetry is the
@@ -281,11 +281,16 @@ shows up in a verdict because the harness always sets the variable.
 .NET is the deliberate exception — the optional-tracing pattern (skip init, warn
 loudly, keep running) is correct there, and as of 30 Jul all four .NET
 `expected/` fixtures encode it. It gates **both** touch points: a bare
-`.AddObservability()` self-initializes from `PROGRESS__OBSERVABILITY__APIKEY` and
-throws when that is unset, so `if (tracing)` guards the attach and the `Shutdown`
+`.AddObservability()` self-initializes from `PROGRESS__OBSERVABILITY__APIKEY`,
+and with that unset it throws on 1.4.0 and is skipped *silently* on 1.4.1
+(both measured 30 Nov), so `if (tracing)` guards the attach and the `Shutdown`
 registration as well as `Initialize()`. A .NET diff that gates only
-`Initialize()` is a FAIL — it still dies on a missing key, inside the DI factory
-for hosted. Model credentials (`OPENROUTER_API_KEY`) still throw and should.
+`Initialize()` is still a FAIL — on 1.4.0 it dies on a missing key, inside the
+DI factory for hosted, and the skill asks for one shape that is right on both.
+What 1.4.1 changes is the stakes of the warning, not the gate: the SDK itself
+now says nothing on a missing key, so a diff that drops the loud `else` warning
+leaves an app that runs uninstrumented with no sign of it — a FAIL on the same
+criterion. Model credentials (`OPENROUTER_API_KEY`) still throw and should.
 
 All four rewritten fixtures built and traced green on 30 Jul — `hosted` on
 `llm_call,tool`, `agent` on `llm_call,tool`, `openrouter` and `keyless` on
@@ -410,10 +415,14 @@ against") **and** the `metadata.verified-against` block in `SKILL.md`'s
 frontmatter — they must agree with each other as well as with the registries.
 Report newer releases as drift needing re-verification. `progress-observability`
 pins `traceloop-sdk` exactly, so no upstream fix reaches users without a new
-Progress release. As of 22 Oct the three lines read 1.5.3 / 3.2.0 / 1.4.0;
-the fixture pins (`expected/*/package.json` `^3.2.0`, `expected/*/*.csproj`
-`1.4.0`) moved with them, so a green fixture run is what verifies the .NET
-number — it was bumped without a local build.
+Progress release. As of 30 Nov the three lines read 1.5.6 / 3.2.1 / 1.4.1;
+the fixture pins (`expected/*/package.json` `^3.2.1`, `expected/*/*.csproj`
+`1.4.1`) moved with them. The .NET number was built locally this time (all
+six `expected/` apps, .NET SDK 8.0.428) as well as run in CI. Python fixtures
+are unpinned and the TS floor is a caret range, so CI picks up a new PyPI or
+3.x npm release on its own — a drift report for those two means the *skill
+text* is unverified, not that the release is untested. .NET is pinned exactly:
+a new NuGet release is never exercised until the pin moves.
 
 Four upstream bugs we work around — re-check each on a relevant bump, since a fix
 means we can simplify:
@@ -450,11 +459,27 @@ tools with provider `Unknown` — all gone on 3.2.0, measured 22 Oct against a
 local sink, and the twin paragraph is out of `references/typescript.md`. On
 each 3.x bump re-run both checks: `ts/langchain` must yield one trace per
 run with no root `chat <model>` span, and a Genkit flow calling a tool must
-yield no span with provider `Unknown`.
+yield no span with provider `Unknown`. On 3.2.1 (30 Nov) the first was
+re-confirmed on the platform — two chain runs, two traces, each rooted in a
+`workflow` span; the Genkit check was not re-run, because the 3.2.0 → 3.2.1
+tarball diff touches only `decorators`, `tags`, `types` and the Azure alias
+in `model-fix-processor`. **Collector: workflow root spans misclassified as
+`llm_call`** (a `traceloop.span.kind=workflow` span with a provider and no
+model was stored as `llm_call` against model `unknown`, a phantom LLM call
+per agentic root) — fixed in the collector, and confirmed on the platform
+30 Nov: every `workflow` span of `ins-test-ts-langchain-ci` carries kind
+`workflow`, and no observation shows model `unknown`. CI cannot see a
+regression here (`--expect` matches names, not kinds), so re-read the kinds
+over MCP if LLM-call counts for a framework fixture ever jump.
 
 Open, reported: (1) `ModelFixProcessor._apply_attribute_fixes` throws on every
 google-genai span, logging an empty message because the handler formats `{e}`
-with no exception type — not re-checked on 1.5.0. (2) **Node 3.x, app owns
+with no exception type — not re-checked on 1.5.6: the fixture needs Gemini
+credits (402 since at least 2 Nov). 1.5.6 unfreezes span attributes before
+its post-processors run on `opentelemetry-sdk` >= 1.45, which may be the fix;
+confirm or reopen in the first run where `googlegenai` gets past its model
+call.
+(2) **Node 3.x, app owns
 a TracerProvider on OpenTelemetry 1.x** (`@opentelemetry/sdk-trace-node`
 1.30.1 measured, and Genkit's bundled `NodeSDK`): with the app's provider
 registered first — the recommended order — the SDK attaches a processor
@@ -472,26 +497,24 @@ open on 3.2.0 — the fix is for the SDK to declare the exporter it
 `require`s, or to pick one by the provider's OpenTelemetry major. The 1.x
 check lives in the reference; re-run it on each 3.x bump with the app on the
 proto exporter (the failing layout) — when it passes, drop the 1.x paragraph
-from `references/typescript.md` and add the `ts/existing-otel` fixture. (3)
-**Collector: workflow root spans misclassified as `llm_call`** — a span
-tagged `traceloop.span.kind=workflow` with `gen_ai.provider.name` and no
-model was stored as `llm_call` against model `unknown`, so every agentic
-root (LangChain `RunnableSequence`, Genkit `generate`) counted as a phantom
-LLM call. Reported fixed in the collector's `agentclarityprocessor` on
-6 Sep; **not yet confirmed on the platform** — the environment that made
-the report cannot read spans back. Confirm it once, in the first run with
-MCP access: for service `ins-test-ts-langchain-ci` in the run window, the
-`workflow RunnableSequence` observation must carry kind `workflow`, not
-`llm_call`, and no observation for that service may show model `unknown`.
-CI cannot see this — `--expect` matches names, not kinds. Expect LLM-call
-counts on the platform to be lower than in August for framework fixtures;
-that is the fix, not a regression. Once confirmed, move this item to the
-fixed list.
+from `references/typescript.md` and add the `ts/existing-otel` fixture.
+(3) **.NET: `PROGRESS__OBSERVABILITY__APPNAME` and `…__ENDPOINT` never take
+effect** — the package reads both, but `ObservabilityOptions` defaults
+`AppName` to `Agent` and `Endpoint` to the Progress collector, and the
+explicit property wins over the env var, so the env var is never consulted.
+Measured 30 Nov on 1.4.0 and 1.4.1 with all three set: initialized as `Agent`
+against the default collector. Not yet reported. The reference tells users to
+set `AppName` in code; if a release makes the env vars win over the defaults,
+drop that paragraph from `references/dotnet.md`.
 
-One unreported **and never verified by execution**: a no-arg
-`.AddObservability()` appears to throw when no key is reachable, which is why the
-.NET optional-tracing pattern gates the attach — if a release makes that a no-op,
-criterion (c)'s .NET clause can be simplified.
+Verified by execution 30 Nov (local .NET SDK, stub chat client): with no key
+reachable, `Initialize()` and a no-arg `.AddObservability()` both throw
+`ArgumentException("Missing required observability options.")` on 1.4.0, and
+both return without instrumenting on 1.4.1 — silently, unless `Debug` or
+`PROGRESS__OBSERVABILITY__DEBUG` is on. The gate in criterion (c) stays, for
+the reasons given there. On a .NET bump, re-run the probe (bare attach with no
+key, then a call): if a release goes back to throwing, or starts warning on
+its own, the reference's two-version paragraph needs rewriting again.
 
 `mcp` is pinned `<2` in the mcp fixture — mcp 2.0 removed `mcp.shared.session`,
 which the instrumentor patches while its gate stays `mcp >= 1.6.0`, so on 2.x it

@@ -1,6 +1,6 @@
 # Python — `progress-observability`
 
-Verified against `progress-observability` 1.5.3 on PyPI (wraps
+Verified against `progress-observability` 1.5.6 on PyPI (wraps
 `traceloop-sdk` 0.62.3; OpenTelemetry underneath). Prefer the published
 package over this file where they disagree.
 
@@ -8,16 +8,19 @@ package over this file where they disagree.
 pip install progress-observability  # requires Python >= 3.10
 ```
 
-**Do not add `httpx` or `requests`.** The SDK declares both itself, pinned
-exactly: `httpx==0.28.1`, `requests==2.34.2`. An app that pins either to
-another version fails to resolve at install; loosen the app's pin, and if the
-app cannot move, say so rather than pinning around it.
+**Do not add `httpx` or `requests`.** The SDK pins `httpx==0.28.1` exactly,
+and `requests` arrives through its OpenTelemetry dependencies
+(`opentelemetry-exporter-otlp-proto-http` declares `requests~=2.7`). An app
+that pins `httpx` to another version fails to resolve at install; loosen the
+app's pin, and if the app cannot move, say so rather than pinning around it.
+1.5.3 also pinned `requests==2.34.2`; 1.5.6 dropped that pin, so an app's own
+`requests` pin only conflicts on the older release.
 
-**Do not pin the SDK below 1.5.3.** Earlier releases do not declare
-`requests`, which `traceloop-sdk` imports at load; since OpenTelemetry 1.45
-stopped installing it transitively, a clean install of 1.5.0 or 1.5.1 fails on
-the first import with `ModuleNotFoundError: No module named 'requests'`. Leave
-the requirement unpinned or use `>=1.5.3`.
+**Do not pin the SDK below 1.5.3.** 1.5.0 and 1.5.1 do not declare `requests`,
+which `traceloop-sdk` imports at load, and were published while OpenTelemetry
+1.45 did not install it transitively — a clean install then failed on the
+first import with `ModuleNotFoundError: No module named 'requests'`. Leave the
+requirement unpinned or use `>=1.5.3`.
 
 Match the project's manager: `uv add` · `poetry add` · `pipenv install`.
 Current published version:
