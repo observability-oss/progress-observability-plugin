@@ -1,6 +1,6 @@
 # .NET — `Progress.Observability.Instrumentation`
 
-Verified against `Progress.Observability.Instrumentation` 1.4.0 on NuGet, as
+Verified against `Progress.Observability.Instrumentation` 1.4.1 on NuGet, as
 wired (and proven to build and trace) in
 [`observability-oss/dotnet-agent-starter`](https://github.com/observability-oss/dotnet-agent-starter)
 — that repo is the canonical example; when in doubt, read its `Program.cs`
@@ -52,9 +52,19 @@ still runs before observability is configured — but never silently.
 
 **Optional tracing has to guard both touch points, not just this one.** A bare
 `.AddObservability()` builds its own options and initializes from them, falling
-back to `PROGRESS__OBSERVABILITY__APIKEY`; with no key anywhere it throws. So an
-app that guards `Initialize()` and leaves the client chain unguarded still dies
-on a missing key — later, and somewhere less obvious. Gate the attach too:
+back to `PROGRESS__OBSERVABILITY__APIKEY`. With no key anywhere, what happens
+depends on the package version, and neither outcome is acceptable unguarded:
+
+- **1.4.1 and later skip instrumentation silently.** `Initialize()` and
+  `.AddObservability()` both return, the app runs, nothing is exported, and
+  nothing is printed unless `Debug` is on. The warning in the `else` above is
+  then the *only* sign that tracing is off.
+- **1.4.0 and earlier throw** `ArgumentException("Missing required
+  observability options.")` — so an app that guards `Initialize()` and leaves
+  the client chain unguarded still dies on a missing key, later and somewhere
+  less obvious.
+
+Gate the attach too, so the same code is correct on both:
 
 ```csharp
 IChatClient client = azureClient.GetChatClient(deployment).AsIChatClient();
@@ -62,9 +72,9 @@ if (tracing) client = client.AddObservability();
 ```
 
 In a hosted app the same gate goes inside the `AddChatClient` factory
-(`return tracing ? client.AddObservability() : client;`), where an unguarded
-call would throw on first resolve rather than at startup — and register the
-`Shutdown` hook only when `tracing` as well.
+(`return tracing ? client.AddObservability() : client;`), where on 1.4.0 an
+unguarded call would throw on first resolve rather than at startup — and
+register the `Shutdown` hook only when `tracing` as well.
 
 **Do not add a `Console.CancelKeyPress` handler.** The `finally` above is the
 whole pattern; a Ctrl+C handler is not needed for it and is very easy to get
@@ -247,12 +257,13 @@ dotnet user-secrets set "Progress:Observability:ApiKey" "ac_p_001_..."
 export PROGRESS__OBSERVABILITY__APIKEY="ac_p_001_..."
 ```
 
-**The package also reads three env vars of its own:**
+**The package also reads env vars of its own:**
 
 ```
 PROGRESS__OBSERVABILITY__APIKEY
 PROGRESS__OBSERVABILITY__APPNAME
 PROGRESS__OBSERVABILITY__ENDPOINT
+PROGRESS__OBSERVABILITY__DEBUG      # 1.4.1+; 1, true or yes
 ```
 
 These are the ASP.NET config-hierarchy spellings. `OBSERVABILITY_API_KEY` is
@@ -260,10 +271,18 @@ the app-side convention used above for the app to read and pass in; the SDK
 does not recognize that name.
 
 Each value resolves the same way: **the explicit `ObservabilityOptions`
-property, then the env var above.** `ApiKey` is the only one with nothing
-behind it — `Endpoint` and `AppName` both carry defaults — so a missing key is
-the one thing that throws
-`ArgumentException("Missing required observability options.")`.
+property, then the env var above.** In practice only `APIKEY` (and `DEBUG`)
+ever take effect that way: `AppName` and `Endpoint` carry non-empty defaults
+(`Agent`, the Progress collector), so a default-constructed
+`ObservabilityOptions` already "has" both and the env var is never consulted.
+Measured on 1.4.0 and 1.4.1 with all three set — the app initialized as
+`Agent` against the default collector. Do not tell a user to set
+`PROGRESS__OBSERVABILITY__APPNAME`; set `AppName` in code, from whatever
+variable the app reads.
+
+`ApiKey` is the only value with nothing behind it, so a missing key is the one
+configuration failure: skipped silently from 1.4.1, an `ArgumentException` on
+1.4.0 (above).
 
 **Always set `AppName` explicitly, even though the SDK does not require it.**
 It defaults to `Agent`, so omitting it fails nothing: the app initializes,
@@ -277,18 +296,21 @@ at the wrong thing.
   immediately if a provider already exists, so a later call with different
   options is a no-op. To reconfigure, call `Shutdown()` first — that disposes
   the provider and clears it, and a subsequent `Initialize()` then applies.
-- **A failed call is recoverable.** The `ArgumentException` is thrown *before*
-  the provider is assigned, so nothing is cached; fixing the options and
-  calling again works.
+- **A failed call is recoverable.** A call with no key assigns no provider —
+  it returns without one on 1.4.1, throws before assigning one on 1.4.0 — so
+  nothing is cached; fixing the options and calling again works.
 - **`.AddObservability()` initializes too**, from options built only out of
   what it was handed. The no-arg form therefore has no key, and falls back to
   `PROGRESS__OBSERVABILITY__APIKEY`: with that set it self-initializes and the
-  service is named `Agent`; without it, it throws.
+  service is named `Agent`; without it, it is the missing-key case above.
 
-For the documented pattern — explicit options, no env vars — that makes the
-order load-bearing: `ObservabilityTracer.Initialize(…)` first,
-`.AddObservability()` second. Backwards, the chat client's own `Initialize()`
-runs first with empty options and throws before your call is ever reached.
+For the documented pattern — explicit options, no env vars — keep the order
+`ObservabilityTracer.Initialize(…)` first, `.AddObservability()` second. On
+1.4.0 that order is load-bearing: backwards, the chat client's own
+`Initialize()` runs first with empty options and throws before your call is
+ever reached. On 1.4.1 the backwards order was measured to work — the client's
+own attempt is skipped and the later `Initialize()` applies — but there is no
+reason to depend on it.
 
 Content capture (prompts/completions) is on by default —
 `RecordInputs`/`RecordOutputs` on `ObservabilityOptions` are the off-switches
@@ -300,7 +322,13 @@ off removes the message bodies, it does not make the span anonymous.
 
 Three more `ObservabilityOptions` settings. `Debug` turns on the SDK's own
 logging through the default logger — try it first when init appears to succeed
-but nothing arrives. `AdditionalAttributes` and `AdditionalTags` are stamped on
+but nothing arrives. From 1.4.1 it is also the only way to see a configuration
+error (`Configuration error: API key is missing or empty.`) or a failed export
+(`Failed to export traces: invalid API key or insufficient permissions.`):
+both are silent without it, and neither stops the app. `Debug = true` and
+`PROGRESS__OBSERVABILITY__DEBUG=true` are equivalent.
+
+`AdditionalAttributes` and `AdditionalTags` are stamped on
 every span; the portal filters on **tags**, so put `customer.id:12345` and
 anything else you will search by there rather than in attributes. Both are read
 once at `Initialize()`, so changing them later needs `Shutdown()` first.
