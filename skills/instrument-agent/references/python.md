@@ -1,26 +1,36 @@
 # Python — `progress-observability`
 
-Verified against `progress-observability` 1.5.6 on PyPI (wraps
+Verified against `progress-observability` 1.5.7 on PyPI (wraps
 `traceloop-sdk` 0.62.3; OpenTelemetry underneath). Prefer the published
 package over this file where they disagree.
 
 ```bash
-pip install progress-observability  # requires Python >= 3.10
+pip install "progress-observability>=1.5.7"  # requires Python >= 3.10
 ```
+
+**Declare the SDK as `progress-observability>=1.5.7`, never unpinned.** 1.5.6
+and earlier put no ceiling on `opentelemetry-sdk`, and `traceloop-sdk` 0.62.3
+imports a name that `opentelemetry-sdk` 1.46 removed. With no floor, pip picks
+1.5.6 whenever another requirement brings in `opentelemetry-sdk` 1.46 or later
+first — the app lists `opentelemetry-sdk` itself, or uses CrewAI. The install
+succeeds and the first import fails with `ImportError: cannot import name
+'LogExporter' from 'opentelemetry.sdk._logs.export'`. With the floor, pip keeps
+`opentelemetry-sdk` below 1.46 instead. Raise an existing requirement that
+allows anything older, `>=1.5.3` included.
+
+**An app that needs `opentelemetry-sdk` 1.46 or later, or caps `pydantic`
+below 2.14.2, cannot install 1.5.7.** 1.5.7 requires `opentelemetry-sdk<1.46`
+and `pydantic>=2.14.2`. Loosen the app's pin, and if the app cannot move, say
+so rather than dropping the floor. Where the cap comes from a framework and
+not the app, pip does not fail: it installs a much older release of the
+framework (measured with a CrewAI release that capped `pydantic<2.13`). After
+an install, compare the framework's version with the one the app had.
 
 **Do not add `httpx` or `requests`.** The SDK pins `httpx==0.28.1` exactly,
 and `requests` arrives through its OpenTelemetry dependencies
 (`opentelemetry-exporter-otlp-proto-http` declares `requests~=2.7`). An app
 that pins `httpx` to another version fails to resolve at install; loosen the
 app's pin, and if the app cannot move, say so rather than pinning around it.
-1.5.3 also pinned `requests==2.34.2`; 1.5.6 dropped that pin, so an app's own
-`requests` pin only conflicts on the older release.
-
-**Do not pin the SDK below 1.5.3.** 1.5.0 and 1.5.1 do not declare `requests`,
-which `traceloop-sdk` imports at load, and were published while OpenTelemetry
-1.45 did not install it transitively — a clean install then failed on the
-first import with `ModuleNotFoundError: No module named 'requests'`. Leave the
-requirement unpinned or use `>=1.5.3`.
 
 Match the project's manager: `uv add` · `poetry add` · `pipenv install`.
 Current published version:
