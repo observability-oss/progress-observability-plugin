@@ -8,7 +8,7 @@ metadata:
   languages: "Python, TypeScript, .NET"
   source: observability-oss/observability-skills
   verified-against:
-    pypi: progress-observability@1.5.6
+    pypi: progress-observability@1.5.7
     npm: "@progress/observability@3.2.1"
     nuget: Progress.Observability.Instrumentation@1.4.1
 ---
